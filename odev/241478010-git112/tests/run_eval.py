@@ -9,6 +9,7 @@
 import argparse
 import json
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -31,9 +32,11 @@ def p95(values):
     return v[max(0, int(round(0.95 * len(v))) - 1)] if v else 0.0
 
 
-def evaluate(router: Router, cases: list) -> dict:
+def evaluate(router: Router, cases: list, pace: float = 0.0) -> dict:
     rows = []
     for c in cases:
+        if pace:
+            time.sleep(pace)  # ücretsiz katman hız limiti (RPM) için; gecikme ölçümüne dahil değil
         out = router.route(c["question"])
         ok = out["clip_id"] == c["expected_clip"]
         acc = ok or out["clip_id"] in c.get("acceptable", [])
@@ -60,6 +63,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-llm", action="store_true")
     ap.add_argument("--models", default="")
+    ap.add_argument("--timeout", type=float, default=10.0, help="diferansiyel eval LLM timeout (sn)")
+    ap.add_argument("--pace", type=float, default=4.5, help="LLM çağrıları arası bekleme (sn)")
     args = ap.parse_args()
     cases = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
 
@@ -68,12 +73,15 @@ def main():
     res = evaluate(Router(llm=llm), cases)
 
     diff = []
-    for m in [m.strip() for m in args.models.split(",") if m.strip()]:
-        mllm = make_llm(model=m)
+    gemini_keys = ["GEMINI_API_KEY", "GEMINI_API_KEY_2"]
+    for i, m in enumerate([m.strip() for m in args.models.split(",") if m.strip()]):
+        key_env = gemini_keys[i % 2] if m.startswith("gemini/") else None
+        mllm = make_llm(model=m, timeout=args.timeout, key_env=key_env)
         if mllm is None:
-            print("OPENROUTER_API_KEY yok; diferansiyel eval atlandı.")
-            break
-        diff.append((m, evaluate(Router(llm=mllm), cases)))
+            print(f"{m}: anahtar yok, atlandı.")
+            continue
+        print(f"diferansiyel: {m} (yalnız-LLM modu) ...", flush=True)
+        diff.append((m, evaluate(Router(llm=mllm, llm_only=True), cases, pace=args.pace)))
 
     L = []
     L.append("# eval_report.md — git-112 (Git Acil Servisi)\n")
@@ -106,6 +114,7 @@ def main():
     L.append(ANALYSIS)
     if diff:
         L.append("\n## Diferansiyel eval (aynı set, farklı LLM)\n")
+        L.append(DIFF_NOTE.format(timeout=args.timeout, pace=args.pace))
         L.append("| Model | Top-1 % | Kabul % | Geçersiz clip_id | p95 ms | LLM'e giden soru |\n|---|---|---|---|---|---|")
         for m, d in diff:
             llm_n = sum(1 for r in d["rows"] if r["layer"].startswith("llm"))
@@ -120,6 +129,13 @@ def main():
     for r in fails:
         print("  FAIL", r["id"], r["expected_clip"], "->", r["got"], r["layer"])
 
+
+DIFF_NOTE = """Kıyas **yalnız-LLM modunda** yapıldı: anahtar kelime ve konu dışı kuralları kapalı; boş girdi ve injection guard
+dışındaki her soru doğrudan modele gidiyor. Böylece tablo hibrit sistemi değil modelin kendisini ölçer. Timeout {timeout:g} sn,
+çağrılar arası {pace:g} sn bekleme (ücretsiz katman hız limiti; gecikmeye dahil değil). Timeout / 429 / boş yanıt durumunda
+router `bilemedim` döndürür ve bu Top-1 hatası sayılır. Ücretsiz katmandaki hız limitleri sonuçları etkiler; tablo
+modelin "zekâsını" değil, bu anahtar ve bu saatteki **kullanılabilir** doğruluğunu ölçer.
+"""
 
 ANALYSIS = """
 ### Bilinen zayıflıklar (dürüst not)

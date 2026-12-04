@@ -47,7 +47,7 @@ def fold(text: str) -> str:
 
 
 class Router:
-    def __init__(self, manifest_path: Path = MANIFEST, llm="auto", min_llm_confidence: float = 0.5):
+    def __init__(self, manifest_path: Path = MANIFEST, llm="auto", min_llm_confidence: float = 0.5, llm_only: bool = False):
         data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
         self.data = data
         self.clips = {c["id"]: c for c in data["clips"]}
@@ -60,6 +60,8 @@ class Router:
         self.llm = make_llm() if llm == "auto" else llm
         self.min_llm_confidence = min_llm_confidence
         self.cache: dict[str, dict] = {}
+        # llm_only: diferansiyel eval için anahtar kelime/konu dışı kurallarını atla (boş girdi + injection guard kalır)
+        self.llm_only = llm_only and self.llm is not None
 
     # ---------- yardımcılar ----------
     def _result(self, clip_id, confidence, reason, layer, t0, fallback=None):
@@ -111,7 +113,7 @@ class Router:
         if hit:
             return self._result(self.reject_id, 1.0, f"Prompt injection kalıbı yakalandı: '{hit}'.", "rule-guard", t0)
 
-        scores = self._keyword_scores(q)
+        scores = [] if self.llm_only else self._keyword_scores(q)
         if scores:
             best, cid, hits = scores[0]
             second = scores[1][0] if len(scores) > 1 else 0
@@ -121,7 +123,7 @@ class Router:
         tokens = re.findall(r"[a-z0-9]+", q)
         has_git = any(t == s or (len(s) >= 5 and t.startswith(s)) for t in tokens for s in GIT_SIGNALS)
         off = next((w for w in OFFTOPIC_WORDS if w in q), None)
-        if off and not has_git:
+        if off and not has_git and not self.llm_only:
             return self._result(self.reject_id, 0.95, f"Konu dışı sözlük eşleşmesi: '{off}', Git sinyali yok.", "rule-offtopic", t0)
 
         if self.llm is not None:

@@ -10,7 +10,9 @@ import urllib.request
 from pathlib import Path
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "qwen/qwen-2.5-7b-instruct"
+# Google AI Studio'nun OpenAI uyumlu uç noktası; model adı "gemini/<model>" ile seçilir
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -46,21 +48,30 @@ def parse_json_reply(text: str) -> dict:
     return json.loads(match.group(0))
 
 
-def make_llm(model: str | None = None, timeout: float = 2.5):
+def make_llm(model: str | None = None, timeout: float | None = None, key_env: str | None = None):
     load_env()
-    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not key or key.startswith("sk-or-v1-xxxx"):
+    model = model or os.environ.get("LLM_MODEL") or os.environ.get("OPENROUTER_MODEL", DEFAULT_MODEL)
+    if model.startswith("gemini/"):
+        url, api_model = GEMINI_URL, model.split("/", 1)[1]
+        key = os.environ.get(key_env or "GEMINI_API_KEY", "").strip()
+        extra = {}
+    else:
+        url, api_model = OPENROUTER_URL, model
+        key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        extra = {"reasoning": {"effort": "low", "exclude": True}}
+    if not key:
         return None
-    model = model or os.environ.get("OPENROUTER_MODEL", DEFAULT_MODEL)
+    timeout = timeout or float(os.environ.get("OPENROUTER_TIMEOUT", "2.5"))
 
     def call(question: str, catalog: list) -> dict:
         body = json.dumps({
-            "model": model,
+            "model": api_model,
             "messages": build_prompt(question, catalog),
             "temperature": 0,
-            "max_tokens": 120,
+            "max_tokens": 600,  # akıl yürüten modeller token'ı düşünmeye harcayıp boş içerik dönebiliyor
+            **extra,
         }).encode("utf-8")
-        req = urllib.request.Request(OPENROUTER_URL, data=body, headers={
+        req = urllib.request.Request(url, data=body, headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "X-Title": "repli-qa git112",
